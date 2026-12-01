@@ -1,3 +1,6 @@
+[alias]
+quarks-dev = ["run", "--package", "codex-cli", "--bin", "codex", "--", "-c", "model='gpt-6-luna'", "-c", "model_reasoning_effort='low'", "app-server"]
+
 [env]
 # Ask compatible jemalloc processes for transparent huge pages.
 # Cargo passes this to all child processes, including tests and cargo run.
