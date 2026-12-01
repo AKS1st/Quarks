@@ -8,6 +8,14 @@
 
 第一版建议服务单人、单机、单 Git 仓库。一个项目入口负责接收自然语言与展示交付物，一个后台服务持续调度，Codex 执行具体工作。关闭界面后，主机在线时任务继续运行；主机关机期间保留进度，启动后对账恢复。这是拟议的产品行为。
 
+## 原生应用入口
+
+原生版本的应用、命令和 Rust 二进制统一命名为 `quarks`，Windows 产物为 `quarks.exe`。用户通过 `quarks serve` 启动后台服务，通过 `quarks submit`、`quarks status` 和 `quarks accept` 提交需求、查看状态和验收。客户端命令访问同一个 Quarks 后台。该后台用 Rust 的 `InProcessAppServerClient` 在自身进程内运行执行引擎，编译时链接 Codex 的 Rust 库。Quarks 的启动链路无需 Python、PATH 中的 `codex` 或任何 `codex.exe` 子进程。
+
+原生版首关是在独立沙箱配置下，用 `quarks.exe` 通过进程内接口启动一个 Luna 工作线程并在测试 worktree 写出候选。验收时同时核对进程树和 Git 差异。工具命令仍受工作区沙箱限制。Windows 应用包身份由系统在启动时分配。将来若发布为桌面安装包，包身份、服务注册和移动连接属于该安装包的集成工作。
+
+当前仓库的 Python 原型已经有 A/B 回归，可用作原生迁移的行为基线。[现有原型说明](../quarks/README.md) · [进程内执行客户端](../codex-rs/app-server-client/README.md)
+
 ## 用一次交付检验设计
 
 | 时刻 | 用户所见 | 后台决策 |
@@ -24,7 +32,7 @@
 
 | 源码依据 | Quarks 的用法 |
 | --- | --- |
-| [App Server 客户端及传输](../codex-rs/app-server-client/README.md)，[官方协议文档](https://developers.openai.com/codex/app-server/) | 通过 App Server 创建、恢复或派生线程，启动 turn、接收事件及审批请求。首版采用独立编排进程连接本地 App Server，使界面退出与执行进程解耦 |
+| [App Server 客户端及传输](../codex-rs/app-server-client/README.md)，[官方协议文档](https://developers.openai.com/codex/app-server/) | 通过 App Server 创建、恢复或派生线程，启动 turn、接收事件及审批请求。原生 Quarks 后台在自身进程内加载执行引擎，客户端退出后后台继续调度 |
 | [协议注册表](../codex-rs/app-server-protocol/src/protocol/common.rs) | `thread/goal/set` 可表达单线程目标；实验性的 `thread/queue/*` 支持增删、重排及启动。项目优先级、任务依赖与验收记录由 Quarks 管理，避免线程队列抢先消费项目任务 |
 | [Turn 协议](../codex-rs/app-server-protocol/src/protocol/v2/turn.rs) | `turn/steer` 要求匹配 `expectedTurnId`，适用于本轮工作中的补充。若 turn 已结束，读回状态，把已经记录的反馈安排到同一任务的新 turn。`turn/interrupt` 用于确实需要停止的执行 |
 | [AgentGraphStore](../codex-rs/agent-graph-store/src/lib.rs) | 已表达线程派生 agent 的父子关系。另建项目任务依赖关系，使先后创建、没有父子关系的 A、B 也能共享事实或形成交付依赖 |

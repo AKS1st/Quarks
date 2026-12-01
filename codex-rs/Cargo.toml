@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "quarks",
     "aws-auth",
     "analytics",
     "agent-graph-store",

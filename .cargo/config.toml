@@ -1,5 +1,5 @@
 [alias]
-quarks-dev = ["run", "--package", "codex-cli", "--bin", "codex", "--", "-c", "model='gpt-6-luna'", "-c", "model_reasoning_effort='low'", "app-server"]
+quarks-dev = ["run", "--package", "quarks", "--"]
 
 [env]
 # Ask compatible jemalloc processes for transparent huge pages.

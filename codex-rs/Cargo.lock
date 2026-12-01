@@ -12907,6 +12907,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "quarks"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "codex-app-server-client",
+ "codex-app-server-protocol",
+ "codex-arg0",
+ "codex-cloud-config",
+ "codex-config",
+ "codex-core",
+ "codex-feedback",
+ "codex-protocol",
+ "codex-worktree",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "quickcheck"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
