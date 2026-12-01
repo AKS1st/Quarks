@@ -4,7 +4,7 @@
 
 ## 运行约定
 
-从 `codex-rs` 目录运行 `cargo quarks-dev --repo <测试仓库> serve`，以本仓库编译的 Quarks 启动进程内 App Server。研发入口默认使用 `gpt-5.6-luna` 和 `low` 推理强度，也可指定 `--model gpt-6-luna`。编排器的语义判断和负责改代码的线程使用同一个 Luna 版本。后台在启动时查询 `model/list`，每次创建线程时核对模型。指定模型不可用或意外改变时，停止付费执行并保留已收到的项目输入。[启动配置](../.cargo/config.toml) · [模型目录](../codex-rs/models-manager/models.json)
+在 Windows 上，用项目构建脚本生成 `%LOCALAPPDATA%\Quarks\target\debug\quarks.exe`，再以 `--repo <测试仓库> serve --windows-sandbox mxc` 启动。其他平台可从 `codex-rs` 目录运行 `cargo quarks-dev --repo <测试仓库> serve`。研发入口默认使用 `gpt-5.6-luna` 和 `low` 推理强度，也可指定 `--model gpt-6-luna`。编排器的语义判断和负责改代码的线程使用同一个 Luna 版本。后台在启动时查询 `model/list`，每次创建线程时核对模型。指定模型不可用或意外改变时，停止付费执行并保留已收到的项目输入。[Windows 构建脚本](../scripts/build-quarks-windows.ps1) · [模型目录](../codex-rs/models-manager/models.json)
 
 准备一个独立 Git 测试仓库，固定初始提交、三笔含中文的报销数据、一个导出函数、一页设置、一个预览入口和本地断言。每例从相同快照开始。验收脚本可以在“已开始执行”“候选版本已发布”“派工已被接收”处设置屏障，以便准确插入用户输入。禁止靠等待若干秒猜测任务进度。任务字母只用于核对记录；交给模型的是下列自然语言和用户实际打开的页面。
 
@@ -64,6 +64,8 @@
 
 当前源码已在 Windows 上生成 `quarks.exe` 与沙箱辅助程序。`cargo test --locked -p quarks` 的三项原生回归通过。其中 A/B 用例注入固定的执行结果并使用真实 SQLite 与 Git worktree，验证 B 执行时可以持久化和去重 A 的反馈、拒绝旧候选、隔离两项任务的提交，以及服务状态重新打开后验收两件交付。
 
-真实模型试跑使用账户目录提供的 `gpt-5.6-luna` 和 `low`。两次尝试各完成 A 的路由和一次实现回合。受限令牌沙箱拒绝创建工具进程及写文件。使用 MXC 并将候选 worktree 移出凭据目录后，宿主仍拒绝 `CreateProcessSecurityEnvironment`，返回 `0x80070005`。Quarks 保留了阻塞状态，未生成空候选。两次启动进程树采样只记录到 `quarks.exe`。真实模型的文件修改、B 的执行和 A/B 返工仍待端到端验收。
+最初从仓库内的 `target` 启动时，两次真实模型试跑各完成 A 的路由和一次实现回合。受限令牌沙箱拒绝工具操作，MXC 启动失败并返回 `CreateProcessSecurityEnvironment` 的 `0x80070005`。Quarks 保留了阻塞状态，未生成空候选。用同一份二进制对照后，确认仓库输出目录继承的 Windows Low 完整性标签会令 MXC 启动失败。
+
+构建脚本改用 `%LOCALAPPDATA%\Quarks\target`。两次构建均使用同一路径，第二次复用了缓存。四个二进制均通过完整性标签检查，MXC 写入探针在隔离 worktree 中成功。按新路径重跑真实 A/B 验收，`gpt-5.6-luna` 在 `low` 下共使用六个 turn。B 运行期间提交的 A 反馈完成去重，A 的旧候选无法通过验收。A、B 各生成两版独立 Git 候选，重启服务后两项新版均获验收，原工作区预置文件保留。两次进程树采样均未发现 `codex.exe` 子进程。
 
 真实 A/B 用例可通过脚本重跑，脚本将候选、状态、启动日志及进程树写入隔离目录。[Windows 启动与验收命令](../quarks/README.md) · [真实验收脚本](../codex-rs/quarks/tests/live_acceptance.py)

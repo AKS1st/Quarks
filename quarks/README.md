@@ -2,18 +2,19 @@
 
 ## Rust 原生入口
 
-从本仓库的 `codex-rs` 目录构建 `cargo build --locked -p quarks`。构建产物是 `target/debug/quarks.exe`（Windows），执行引擎在后台进程内加载。使用常规终端和已初始化的独立 Windows 沙箱。执行线程和需求路由默认使用 `gpt-5.6-luna`、低推理强度。当账户目录提供 `gpt-6-luna` 时，可以通过 `serve --model gpt-6-luna` 明确选择。需要单独指定执行引擎配置和登录目录时，可给 `serve` 传 `--engine-home`。
+执行引擎在 Quarks 后台进程内加载。执行线程和需求路由默认使用 `gpt-5.6-luna`、低推理强度。当账户目录提供 `gpt-6-luna` 时，可以通过 `serve --model gpt-6-luna` 明确选择。需要单独指定执行引擎配置和登录目录时，可给 `serve` 传 `--engine-home`。
 
-在 Windows 源码构建中，可以用同一命令构建 Quarks 和执行所需的辅助程序，使它们位于同一输出目录。[CI 的 V8 构建依赖配置](../.github/actions/setup-rusty-v8/action.yml)
+在普通 Windows PowerShell 中，从仓库根目录运行构建脚本。Cargo 将编译缓存、Quarks 和沙箱辅助程序直接写到 `%LOCALAPPDATA%\Quarks\target`，后续构建会更新同一运行路径。这个目录和仓库目录的 Windows 完整性标签分别由各自的上级目录决定。使用 MXC 时，从脚本生成的应用路径启动。[Windows 构建脚本](../scripts/build-quarks-windows.ps1) · [CI 的 V8 构建依赖配置](../.github/actions/setup-rusty-v8/action.yml)
 
 ```powershell
-cargo build --locked -p quarks -p codex-windows-sandbox -p codex-code-mode-host --bin quarks --bin codex-command-runner --bin codex-windows-sandbox-setup --bin codex-code-mode-host
+.\scripts\build-quarks-windows.ps1
 ```
 
 ```powershell
-.\target\debug\quarks.exe --repo E:/projects/expense-app serve
-.\target\debug\quarks.exe --repo E:/projects/expense-app submit "给报销清单加 CSV 导出"
-.\target\debug\quarks.exe --repo E:/projects/expense-app status
+$quarks = Join-Path $env:LOCALAPPDATA 'Quarks\target\debug\quarks.exe'
+& $quarks --repo E:/projects/expense-app serve --windows-sandbox mxc
+& $quarks --repo E:/projects/expense-app submit "给报销清单加 CSV 导出"
+& $quarks --repo E:/projects/expense-app status
 ```
 
 在两个终端分别运行后台与客户端命令，也可以从目标仓库所在目录使用已加入 PATH 的 `quarks`。原生客户端通过项目 SQLite 保存请求，即使后台暂时关闭，也可以收下需求。原生状态在同一项目目录下使用独立的 `native.sqlite`，首次运行使用空任务库。验收和反馈使用 `quarks accept T1 2 <NEW-SHA>` 与 `quarks submit --task T1 --candidate <SHA> "中文文件名仍然乱码"`。使用 `serve --worktree-root <目录>` 可将候选工作区放在单独的目录。可用 `cargo quarks-dev --help` 运行开发入口。
@@ -21,7 +22,8 @@ cargo build --locked -p quarks -p codex-windows-sandbox -p codex-code-mode-host 
 在 `codex-rs` 中运行 `cargo test --locked -p quarks` 验证状态与工作区回归。构建后可以运行下列六 turn 的真实 Luna 验收。脚本创建独立项目，记录候选、服务日志和进程树。在 Windows 上，`serve --windows-sandbox unelevated` 可为本次启动选择受限令牌沙箱，载入的托管策略仍然生效。验收脚本也接受同名参数。
 
 ```powershell
-python quarks/tests/live_acceptance.py --binary target/debug/quarks.exe --artifacts target
+$quarks = Join-Path $env:LOCALAPPDATA 'Quarks\target\debug\quarks.exe'
+python quarks/tests/live_acceptance.py --binary $quarks --windows-sandbox mxc --artifacts target
 ```
 
 ## Python 原型
