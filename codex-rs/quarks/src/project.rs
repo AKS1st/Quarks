@@ -128,6 +128,10 @@ pub struct Project {
     pub manager_thread: Option<String>,
     #[serde(default)]
     pub auto_review: bool,
+    #[serde(default)]
+    pub mobile_thread: Option<String>,
+    #[serde(default)]
+    pub mobile_socket: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -654,6 +658,8 @@ impl Store {
             stable: None,
             manager_thread: None,
             auto_review: false,
+            mobile_thread: None,
+            mobile_socket: None,
         };
         sqlx::query("INSERT OR IGNORE INTO project VALUES (1, ?)")
             .bind(serde_json::to_string(&project)?)

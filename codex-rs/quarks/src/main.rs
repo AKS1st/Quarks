@@ -1,4 +1,5 @@
 mod engine;
+mod mobile;
 mod project;
 mod worker;
 
@@ -37,6 +38,9 @@ enum Action {
         /// Optional engine configuration and credentials directory.
         #[arg(long)]
         engine_home: Option<PathBuf>,
+        /// Enable ChatGPT remote control using a dedicated engine home.
+        #[arg(long, requires = "engine_home")]
+        mobile: bool,
         /// Separate directory for candidate worktrees.
         #[arg(long)]
         worktree_root: Option<PathBuf>,
@@ -53,6 +57,8 @@ enum Action {
         #[arg(long, default_value = DEFAULT_MODEL, value_parser = ["gpt-6-luna", "gpt-5.6-luna"])]
         model: String,
     },
+    /// Generate a short-lived manual pairing code for the running mobile host.
+    Pair,
     /// Save an instruction or feedback in the project inbox.
     Submit {
         text: String,
@@ -121,6 +127,7 @@ fn main() -> Result<()> {
             Action::Serve {
                 max_turns,
                 engine_home,
+                mobile,
                 worktree_root,
                 stable_ref,
                 auto_review,
@@ -177,7 +184,9 @@ fn main() -> Result<()> {
                     })
                     .await?;
                 let mut engine =
-                    Engine::start(paths, &repo, engine_home, windows_sandbox, model).await?;
+                    Engine::start(paths, &repo, engine_home, windows_sandbox, model, mobile)
+                        .await?;
+                let mobile_thread = engine.prepare_mobile(&store, &repo).await?;
                 let mut settings = engine.worktrees.settings().clone();
                 if let Some(root) = worktree_root {
                     settings.root = std::path::absolute(root)?;
@@ -189,7 +198,7 @@ fn main() -> Result<()> {
                 let mut research = engine.execution(events.subscribe());
                 println!("Quarks running for {}", repo.display());
                 let outcome = tokio::select! {
-                    result = engine.forward_events(&events) => result,
+                    result = engine.forward_events(&events, &store, mobile_thread.as_deref()) => result,
                     result = worker::serve(&mut routing, &store, &worktrees, max_turns, Lane::Manager) => result,
                     result = worker::serve(&mut development, &store, &worktrees, max_turns, Lane::Team(Team::Development)) => result,
                     result = worker::serve(&mut research, &store, &worktrees, max_turns, Lane::Team(Team::Research)) => result,
@@ -197,6 +206,16 @@ fn main() -> Result<()> {
                 };
                 let shutdown = engine.shutdown().await;
                 outcome.and(shutdown)?;
+            }
+            Action::Pair => {
+                let pairing = mobile::pair(&store).await?;
+                println!(
+                    "{}",
+                    pairing
+                        .manual_pairing_code
+                        .context("Manual code not issued")?
+                );
+                println!("Expires at Unix time {}", pairing.expires_at);
             }
             Action::Submit {
                 text,

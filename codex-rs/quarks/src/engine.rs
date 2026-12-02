@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use codex_app_server_client::{
-    DEFAULT_IN_PROCESS_CHANNEL_CAPACITY, EmbeddedNetworkPolicy, EnvironmentManager,
-    ExecServerRuntimeOptions, InProcessAppServerClient, InProcessAppServerRequestHandle,
-    InProcessClientStartArgs, InProcessServerEvent,
+    AppServerClient, AppServerEvent, AppServerRequestHandle, DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
+    EmbeddedNetworkPolicy, EnvironmentManager, ExecServerRuntimeOptions, InProcessAppServerClient,
+    InProcessClientStartArgs,
 };
 use codex_app_server_protocol::{ClientRequest, JSONRPCErrorError};
 use codex_arg0::Arg0DispatchPaths;
@@ -23,6 +23,9 @@ use codex_protocol::sandbox::SandboxType;
 use codex_worktree::{WorktreeManager, WorktreeSettings};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
+
+use crate::mobile;
+use crate::project::Store;
 
 pub const DEFAULT_MODEL: &str = "gpt-5.6-luna";
 
@@ -42,7 +45,8 @@ pub(crate) trait Execution {
 }
 
 pub struct Engine {
-    client: InProcessAppServerClient,
+    client: AppServerClient,
+    mobile: Option<(mobile::Runtime, PathBuf)>,
     request: Arc<AtomicI64>,
     model: String,
     pub worktrees: WorktreeManager,
@@ -55,6 +59,7 @@ impl Engine {
         home: Option<PathBuf>,
         windows_sandbox: Option<String>,
         model: String,
+        mobile_enabled: bool,
     ) -> Result<Self> {
         ensure!(
             cfg!(windows) || windows_sandbox.is_none(),
@@ -71,13 +76,24 @@ impl Engine {
             default_cwd: Some(repo.to_path_buf().try_into()?),
             ..Default::default()
         };
+        ensure!(
+            !mobile_enabled || home.is_some(),
+            "Mobile access requires a dedicated --engine-home"
+        );
+        let default_home = find_codex_home()?.to_path_buf();
         let home = match home {
             Some(home) => std::path::absolute(home)?,
-            None => find_codex_home()?.to_path_buf(),
+            None => default_home.clone(),
         };
+        if mobile_enabled {
+            ensure!(
+                home.canonicalize()? != default_home.canonicalize()?,
+                "Mobile access requires an engine home separate from the default Codex profile"
+            );
+        }
         let cli_overrides: Vec<(String, codex_config::TomlValue)> = windows_sandbox
-            .into_iter()
-            .map(|mode| ("windows.sandbox".into(), mode.into()))
+            .iter()
+            .map(|mode| ("windows.sandbox".into(), mode.clone().into()))
             .collect();
         let network = EmbeddedNetworkPolicy::load(&loader).await;
         let bootstrap = load_config_toml_with_layer_stack(
@@ -112,48 +128,61 @@ impl Engine {
                 "Configure the standalone Windows sandbox before running Quarks."
             );
         }
-        network.activate(&mut config);
-        let runtime = ExecServerRuntimeOptions::from_optional_paths(
-            paths.codex_self_exe.clone(),
-            paths.codex_linux_sandbox_exe.clone(),
-        )?;
-        let manager = EnvironmentManager::from_codex_home(
-            config.codex_home.clone(),
-            Some(runtime),
-            network.bind(config.http_client_factory()),
-        )
-        .await?;
-        let state_db = codex_core::init_state_db(&config).await;
         let worktrees = WorktreeManager::new(WorktreeSettings::for_cli(
             &config.codex_home.join("quarks"),
             None,
         )?);
-        let client = InProcessAppServerClient::start(InProcessClientStartArgs {
-            required_human_approval: false,
-            arg0_paths: paths,
-            config: Arc::new(config),
-            cli_overrides,
-            loader_overrides: loader,
-            strict_config: false,
-            cloud_config_bundle: cloud,
-            embedded_network_policy: network,
-            feedback: CodexFeedback::new(),
-            log_db: None,
-            state_db,
-            environment_manager: Arc::new(manager),
-            config_warnings: vec![],
-            session_source: SessionSource::Exec,
-            enable_codex_api_key_env: true,
-            client_name: "quarks".into(),
-            client_version: env!("CARGO_PKG_VERSION").into(),
-            experimental_api: false,
-            mcp_server_openai_form_elicitation: false,
-            opt_out_notification_methods: vec![],
-            channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
-        })
-        .await?;
+        let (client, mobile) = if mobile_enabled {
+            let (client, runtime, socket) = mobile::start(
+                paths,
+                &config.codex_home,
+                loader,
+                windows_sandbox.as_deref(),
+            )
+            .await?;
+            (client, Some((runtime, socket)))
+        } else {
+            network.activate(&mut config);
+            let runtime = ExecServerRuntimeOptions::from_optional_paths(
+                paths.codex_self_exe.clone(),
+                paths.codex_linux_sandbox_exe.clone(),
+            )?;
+            let manager = EnvironmentManager::from_codex_home(
+                config.codex_home.clone(),
+                Some(runtime),
+                network.bind(config.http_client_factory()),
+            )
+            .await?;
+            let state_db = codex_core::init_state_db(&config).await;
+            let client = InProcessAppServerClient::start(InProcessClientStartArgs {
+                required_human_approval: false,
+                arg0_paths: paths,
+                config: Arc::new(config),
+                cli_overrides,
+                loader_overrides: loader,
+                strict_config: false,
+                cloud_config_bundle: cloud,
+                embedded_network_policy: network,
+                feedback: CodexFeedback::new(),
+                log_db: None,
+                state_db,
+                environment_manager: Arc::new(manager),
+                config_warnings: vec![],
+                session_source: SessionSource::Exec,
+                enable_codex_api_key_env: true,
+                client_name: "quarks".into(),
+                client_version: env!("CARGO_PKG_VERSION").into(),
+                experimental_api: false,
+                mcp_server_openai_form_elicitation: false,
+                opt_out_notification_methods: vec![],
+                channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
+            })
+            .await?;
+            (AppServerClient::InProcess(client), None)
+        };
         let mut engine = Self {
             client,
+            mobile,
             request: Arc::new(AtomicI64::new(0)),
             model,
             worktrees,
@@ -190,7 +219,65 @@ impl Engine {
         }
     }
 
-    pub async fn forward_events(&mut self, events: &broadcast::Sender<Value>) -> Result<()> {
+    pub async fn prepare_mobile(&mut self, store: &Store, repo: &Path) -> Result<Option<String>> {
+        let Some((_, socket)) = &self.mobile else {
+            return Ok(None);
+        };
+        let socket = socket.clone();
+        let previous = store.read().await?.mobile_thread;
+        let setup = "Quarks Inbox records messages for the Quarks scheduler. Acknowledge briefly in the user's language. Do not use tools or carry out requests in this read-only conversation.";
+        let thread = if let Some(thread) = previous {
+            self.call(
+                "thread/resume",
+                json!({"threadId":thread, "cwd":repo,
+                "model":self.model, "sandbox":"read-only", "approvalPolicy":"never",
+                "developerInstructions":setup, "excludeTurns":true}),
+            )
+            .await?;
+            thread
+        } else {
+            let result = self
+                .call(
+                    "thread/start",
+                    json!({"cwd":repo, "model":self.model,
+                "sandbox":"read-only", "approvalPolicy":"never", "developerInstructions":setup}),
+                )
+                .await?;
+            ensure!(
+                result["sandbox"]["type"] == "readOnly",
+                "Expected a read-only Quarks Inbox"
+            );
+            let thread = string(&result["thread"]["id"])?;
+            self.call(
+                "turn/start",
+                json!({"threadId":thread, "model":self.model, "effort":"low",
+                "clientUserMessageId":"quarks-mobile-setup",
+                "input":[{"type":"text", "text":mobile::SETUP_MESSAGE}]}),
+            )
+            .await?;
+            thread
+        };
+        self.call(
+            "thread/name/set",
+            json!({"threadId":thread, "name":mobile::INBOX_NAME}),
+        )
+        .await?;
+        store
+            .update(|project| {
+                project.mobile_thread = Some(thread.clone());
+                project.mobile_socket = Some(socket);
+                Ok(())
+            })
+            .await?;
+        Ok(Some(thread))
+    }
+
+    pub async fn forward_events(
+        &mut self,
+        events: &broadcast::Sender<Value>,
+        store: &Store,
+        mobile_thread: Option<&str>,
+    ) -> Result<()> {
         loop {
             match self
                 .client
@@ -198,8 +285,14 @@ impl Engine {
                 .await
                 .context("Embedded App Server disconnected")?
             {
-                InProcessServerEvent::ServerNotification(notice) => {
+                AppServerEvent::ServerNotification(notice) => {
                     let event = serde_json::to_value(notice)?;
+                    if let Some(thread) = mobile_thread
+                        && event["method"] == "item/completed"
+                        && event["params"]["threadId"] == thread
+                    {
+                        mobile::save_item(store, thread, &event["params"]["item"]).await?;
+                    }
                     if event["method"] == "turn/completed"
                         || (event["method"] == "item/completed"
                             && event["params"]["item"]["type"] == "agentMessage")
@@ -207,7 +300,7 @@ impl Engine {
                         let _ = events.send(event);
                     }
                 }
-                InProcessServerEvent::ServerRequest(request) => {
+                AppServerEvent::ServerRequest(request) => {
                     self.client
                         .reject_server_request(
                             request.id().clone(),
@@ -219,9 +312,13 @@ impl Engine {
                         )
                         .await?;
                 }
-                InProcessServerEvent::Lagged { skipped } => {
+                AppServerEvent::Lagged { skipped } => {
                     bail!("Embedded App Server dropped {skipped} events");
                 }
+                AppServerEvent::Disconnected { message } => {
+                    bail!("Quarks App Server disconnected: {message}")
+                }
+                _ => {}
             }
         }
     }
@@ -234,8 +331,8 @@ impl Engine {
     }
 }
 
-async fn call(
-    handle: &InProcessAppServerRequestHandle,
+pub(crate) async fn call(
+    handle: &AppServerRequestHandle,
     counter: &AtomicI64,
     method: &str,
     params: Value,
@@ -250,7 +347,7 @@ async fn call(
 }
 
 pub struct EngineExecution {
-    handle: InProcessAppServerRequestHandle,
+    handle: AppServerRequestHandle,
     request: Arc<AtomicI64>,
     model: String,
     events: broadcast::Receiver<Value>,

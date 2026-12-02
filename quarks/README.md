@@ -43,6 +43,19 @@ $quarks = Join-Path $env:LOCALAPPDATA 'Quarks\target\debug\quarks.exe'
 python quarks/tests/live_acceptance.py --binary $quarks --windows-sandbox mxc --artifacts target
 ```
 
+## ChatGPT Remote 实验入口
+
+用独立的 Quarks engine home 登录 ChatGPT，随后从普通 PowerShell 运行以下命令。项目的配对注册使用 Codex App Server 的 Remote Control。Quarks 在自己的进程中运行 App Server，并使用其本地私有控制 socket 请求配对。
+
+```powershell
+& $quarks --repo E:/projects/alpha-quant serve --engine-home C:/path/to/quarks-profile --windows-sandbox mxc --mobile
+& $quarks --repo E:/projects/alpha-quant pair
+```
+
+`pair` 返回 OpenAI 发出的短期手动配对码。配对端与主机需要使用同一 ChatGPT 账户和工作区。打开已连接主机的 `Quarks Inbox` 会话后发送纯文本，Quarks 会按消息 ID 将输入写入项目收件箱，由 Manager 路由。手机端能否接受手动码取决于该客户端提供的配对入口。账户验证、二维码入口和设备授权由 ChatGPT 处理。
+
+Windows 实测已验证 Quarks 向 OpenAI 注册、远程 WebSocket 上线，以及独立 App Server 客户端发送的文字写入项目 SQLite。手机设备认领需要在用户的 ChatGPT App 中完成。
+
 ## Python 原型
 
 Quark 为单个 Git 仓库提供项目收件箱。后台服务管理一个执行位，以 Codex App Server 执行需求。使用 Python 3.10+、Git 和已登录且可用 `gpt-6-luna` 的 Codex。Python 部分只用标准库。

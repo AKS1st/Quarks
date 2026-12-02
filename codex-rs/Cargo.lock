@@ -12912,6 +12912,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "codex-app-server",
  "codex-app-server-client",
  "codex-app-server-protocol",
  "codex-arg0",
@@ -12920,6 +12921,8 @@ dependencies = [
  "codex-core",
  "codex-feedback",
  "codex-protocol",
+ "codex-utils-cli",
+ "codex-websocket-auth",
  "codex-worktree",
  "serde",
  "serde_json",
