@@ -2,7 +2,7 @@
 
 ## Rust 原生入口
 
-执行引擎在 Quarks 后台进程内加载。执行线程和需求路由默认使用 `gpt-5.6-luna`、低推理强度。当账户目录提供 `gpt-6-luna` 时，可以通过 `serve --model gpt-6-luna` 明确选择。需要单独指定执行引擎配置和登录目录时，可给 `serve` 传 `--engine-home`。
+执行引擎在 Quarks 后台进程内加载。执行线程和需求路由默认使用 `gpt-5.6-luna`、低推理强度。可通过 `serve --model <模型 ID>` 选择当前账户和模型提供方目录中的任意可见模型。需要单独指定执行引擎配置和登录目录时，可给 `serve` 传 `--engine-home`。
 
 在普通 Windows PowerShell 中，从仓库根目录运行构建脚本。Cargo 将编译缓存、Quarks 和沙箱辅助程序直接写到 `%LOCALAPPDATA%\Quarks\target`，后续构建会更新同一运行路径。这个目录和仓库目录的 Windows 完整性标签分别由各自的上级目录决定。使用 MXC 时，从脚本生成的应用路径启动。[Windows 构建脚本](../scripts/build-quarks-windows.ps1) · [CI 的 V8 构建依赖配置](../.github/actions/setup-rusty-v8/action.yml)
 
@@ -55,6 +55,8 @@ python quarks/tests/live_acceptance.py --binary $quarks --windows-sandbox mxc --
 `pair` 返回 OpenAI 发出的短期手动配对码。配对端与主机需要使用同一 ChatGPT 账户和工作区。打开已连接主机的 `Quarks Inbox` 会话后发送纯文本，Quarks 会按消息 ID 将输入写入项目收件箱，由 Manager 路由。手机端能否接受手动码取决于该客户端提供的配对入口。账户验证、二维码入口和设备授权由 ChatGPT 处理。
 
 Windows 实测已验证 Quarks 向 OpenAI 注册、远程 WebSocket 上线，以及独立 App Server 客户端发送的文字写入项目 SQLite。手机设备认领需要在用户的 ChatGPT App 中完成。
+
+手机的模型菜单由已连接的 App Server 提供。Quarks 源码构建使用与上游 Codex 兼容的模型目录版本；可见模型仍由账号、工作区和服务端决定。Manager 和执行团队采用启动时的 `--model`。
 
 ## Python 原型
 

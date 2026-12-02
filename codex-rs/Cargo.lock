@@ -12920,6 +12920,7 @@ dependencies = [
  "codex-config",
  "codex-core",
  "codex-feedback",
+ "codex-models-manager",
  "codex-protocol",
  "codex-utils-cli",
  "codex-websocket-auth",

@@ -28,6 +28,8 @@ use crate::mobile;
 use crate::project::Store;
 
 pub const DEFAULT_MODEL: &str = "gpt-5.6-luna";
+// Keep source builds on the catalog protocol of the compatible upstream release.
+const MODEL_CATALOG_COMPATIBILITY_VERSION: &str = "0.171.0";
 
 pub(crate) trait Execution {
     async fn thread(&mut self, cwd: &Path, routing: bool) -> Result<String>;
@@ -61,6 +63,9 @@ impl Engine {
         model: String,
         mobile_enabled: bool,
     ) -> Result<Self> {
+        codex_models_manager::set_source_build_compatibility_version(
+            MODEL_CATALOG_COMPATIBILITY_VERSION,
+        );
         ensure!(
             cfg!(windows) || windows_sandbox.is_none(),
             "--windows-sandbox requires Windows"
@@ -188,19 +193,25 @@ impl Engine {
             worktrees,
         };
         let mut cursor = Value::Null;
+        let mut available = Vec::new();
         loop {
             let page = engine.call("model/list", json!({"cursor": cursor})).await?;
-            if page["data"]
-                .as_array()
-                .is_some_and(|models| models.iter().any(|item| item["model"] == engine.model))
-            {
+            available.extend(
+                page["data"]
+                    .as_array()
+                    .context("Invalid model catalog page")?
+                    .iter()
+                    .filter_map(|item| item["model"].as_str().map(str::to_owned)),
+            );
+            if available.contains(&engine.model) {
                 return Ok(engine);
             }
             cursor = page["nextCursor"].clone();
             ensure!(
                 !cursor.is_null(),
-                "{} is unavailable in this engine's model catalog",
-                engine.model
+                "{} is unavailable in this engine's model catalog. Available models: {}",
+                engine.model,
+                available.join(", ")
             );
         }
     }

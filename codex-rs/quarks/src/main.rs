@@ -53,8 +53,8 @@ enum Action {
         /// Windows sandbox implementation for this launch.
         #[arg(long, value_parser = ["elevated", "unelevated", "mxc"])]
         windows_sandbox: Option<String>,
-        /// Luna model advertised by the effective model provider.
-        #[arg(long, default_value = DEFAULT_MODEL, value_parser = ["gpt-6-luna", "gpt-5.6-luna"])]
+        /// Model ID advertised by the effective model provider.
+        #[arg(long, default_value = DEFAULT_MODEL)]
         model: String,
     },
     /// Generate a short-lived manual pairing code for the running mobile host.
