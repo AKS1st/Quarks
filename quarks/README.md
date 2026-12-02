@@ -19,6 +19,23 @@ $quarks = Join-Path $env:LOCALAPPDATA 'Quarks\target\debug\quarks.exe'
 
 在两个终端分别运行后台与客户端命令，也可以从目标仓库所在目录使用已加入 PATH 的 `quarks`。原生客户端通过项目 SQLite 保存请求，即使后台暂时关闭，也可以收下需求。原生状态在同一项目目录下使用独立的 `native.sqlite`，首次运行使用空任务库。验收和反馈使用 `quarks accept T1 2 <NEW-SHA>` 与 `quarks submit --task T1 --candidate <SHA> "中文文件名仍然乱码"`。使用 `serve --worktree-root <目录>` 可将候选工作区放在单独的目录。可用 `cargo quarks-dev --help` 运行开发入口。
 
+## 研发与研究协作
+
+一个项目有一个 Manager 收件箱，以及研发和研究两个执行位。Manager 可以在任一团队工作期间归属新消息，单次最多创建 32 个任务。任务可以引用同批新建的前置任务。Manager 会话 ID、计划、任务归属、运行会话和候选均保存在 SQLite。团队以持久队列保持连续性，每次执行会话绑定自己的 worktree、基线和前置交付版本。
+
+```powershell
+& $quarks --repo E:/projects/alpha-quant serve --windows-sandbox mxc --stable-ref v1.0 --auto-review true --max-turns 48
+& $quarks --repo E:/projects/alpha-quant submit "用固定的数据快照研究 BTC 对其他币种的信息传播时差"
+& $quarks --repo E:/projects/alpha-quant submit "独立研究 S 型非线性因子"
+& $quarks --repo E:/projects/alpha-quant status --json
+```
+
+首次启动时，`--stable-ref` 固定到指定 Git 提交，省略时采用当时的 HEAD。研究发现工具缺口可以交付基线结果并提交结构化工具请求。Quarks 将请求、研发任务、等待该工具和基线的续跑任务一起持久化。研发候选通过验收后，续跑固定该候选提交。独立实验依旧使用自己的基线。通过 `quarks promote T2 <SHA>` 可以为之后创建的任务更换项目基线。既有实验的报告和执行记录应保留原来使用的版本。
+
+`--auto-review true` 持久启用独立的只读 Luna 验收。验收针对候选提交检出干净的 worktree，记录结论和证据。明确失败时自动返工，单任务最多两次自动返工。结论不确定时由操作者验收。`--auto-review false` 切换回人工验收。验收、路由和执行均计入 `--max-turns` 的项目累计上限。
+
+可将小型固定数据集放进基线提交。大型共享数据需要提供版本化的只读位置，并在研究输入和报告中登记快照标识。虚拟环境、实验输出和可写数据库放在各自的工作区内。资源配额、外部数据快照目录和移动入口目前由部署环境管理。
+
 在 `codex-rs` 中运行 `cargo test --locked -p quarks` 验证状态与工作区回归。构建后可以运行下列六 turn 的真实 Luna 验收。脚本创建独立项目，记录候选、服务日志和进程树。在 Windows 上，`serve --windows-sandbox unelevated` 可为本次启动选择受限令牌沙箱，载入的托管策略仍然生效。验收脚本也接受同名参数。
 
 ```powershell

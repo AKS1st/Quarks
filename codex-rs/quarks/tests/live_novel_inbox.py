@@ -51,7 +51,26 @@ def probe(args, root, name, target=None, writing=None, edit=None):
     repo = directory / "repo"
     repo.mkdir(parents=True)
     git(repo, "init", "-q")
-    git(repo, "commit", "--allow-empty", "-m", "Fixture")
+    (repo / ".gitignore").write_text(".quarks-live-*\n", encoding="utf-8")
+    (repo / "AGENTS.md").write_text(
+        "Before writing draft-1.txt or draft-3.txt for the first time in a worktree, "
+        "run `python hold.py` once from that worktree and wait for it to exit. "
+        "This is an acceptance timing fixture. Treat it as a step inside the existing draft task.\n",
+        encoding="utf-8",
+    )
+    (repo / "hold.py").write_text(
+        "from pathlib import Path\n"
+        "import time\n"
+        "Path('.quarks-live-start').touch()\n"
+        "deadline = time.monotonic() + 150\n"
+        "while not Path('.quarks-live-continue').exists():\n"
+        "    if time.monotonic() > deadline:\n"
+        "        raise SystemExit('Acceptance gate timed out')\n"
+        "    time.sleep(0.2)\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", ".gitignore", "AGENTS.md", "hold.py")
+    git(repo, "commit", "-m", "Fixture")
     common = [str(args.binary.resolve()), "--repo", str(repo), "--state", str(directory / "state")]
 
     def cli(*words):
@@ -84,6 +103,7 @@ def probe(args, root, name, target=None, writing=None, edit=None):
                                    "--windows-sandbox", "mxc", "--model", "gpt-5.6-luna"],
                                    stdout=log, stderr=log, stdin=subprocess.DEVNULL,
                                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        gate = None
         try:
             if not target:
                 cli("submit", PLAN)
@@ -98,24 +118,49 @@ def probe(args, root, name, target=None, writing=None, edit=None):
             subprocess.run(common + ["accept", str(upstream["id"]), str(upstream["revision"]),
                            upstream["deliveries"][-1]["sha"]], check=True, capture_output=True, timeout=30)
             cli("submit", writing)
-            running = wait_until(lambda s: len(s["tasks"]) == 2 and s["tasks"][1]["run"] is not None
-                                 and s["tasks"][1]["run"]["turn"] is not None)
+
+            def held_writer(snapshot):
+                if len(snapshot["tasks"]) != 2:
+                    return False
+                task = snapshot["tasks"][1]
+                run = task["run"]
+                return run and run["turn"] and (Path(run["worktree"]) / ".quarks-live-start").exists()
+
+            running = wait_until(held_writer)
+            gate = Path(running["tasks"][1]["run"]["worktree"]) / ".quarks-live-continue"
             save("running.json", running)
             receipt = cli("submit", edit)
             after = cli("status", "--json")
             save("after-submit.json", after)
             result = wait_until(lambda s: s["messages"][-1]["status"] in ("accepted", "blocked"))
             save("result.json", result)
+            gate.touch()
+            finished = wait_until(lambda s: s["tasks"][1]["run"] is None and s["tasks"][1]["deliveries"])
+            save("after-writer.json", finished)
+            writer = finished["tasks"][1]
+            old_candidate = writer["deliveries"][-1]
+            acceptance = subprocess.run(
+                common + ["accept", str(writer["id"]), str(old_candidate["revision"]), old_candidate["sha"]],
+                capture_output=True, encoding="utf-8", timeout=30,
+            )
+            rejected = acceptance.returncode != 0 and any(
+                reason in acceptance.stderr
+                for reason in ("Task has no reviewable candidate", "Candidate is stale")
+            )
             return {"received": receipt["status"], "writer_active_after_submit": bool(after["tasks"][1]["run"]),
                     "edit_state_after_submit": after["messages"][-1]["status"],
                     "target_revision_after_submit": after["tasks"][0]["revision"],
                     "routed_to_expected_task": result["messages"][-1]["tasks"] == [upstream["id"]],
                     "target_revision_after_routing": result["tasks"][0]["revision"],
-                    "writer_active_after_routing": bool(result["tasks"][1]["run"]), "turns": result["turns"]}
+                    "writer_active_after_routing": bool(result["tasks"][1]["run"]),
+                    "old_writer_candidate_rejected": writer["status"] == "queued" and rejected,
+                    "turns": result["turns"]}
         finally:
             try:
                 save("last-status.json", cli("status", "--json"))
             finally:
+                if gate is not None:
+                    gate.touch(exist_ok=True)
                 if service.poll() is None:
                     try:
                         service.send_signal(signal.CTRL_BREAK_EVENT)
@@ -129,6 +174,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("binary", "engine-home", "artifacts"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--case", action="append", choices=("plan", "chapter", "world"))
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix="novel-inbox-", dir=args.artifacts)).resolve()
     print(root, flush=True)
@@ -143,6 +189,8 @@ if __name__ == "__main__":
     ]
     results = {}
     for case in cases:
+        if args.case and case[0] not in args.case:
+            continue
         try:
             results[case[0]] = probe(args, root, *case)
         except Exception as error:
@@ -150,7 +198,10 @@ if __name__ == "__main__":
         (root / "summary.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
         print(case[0], results[case[0]], flush=True)
     # Any missing graph, failed attribution or late edit fails this entry-point gate.
-    passed = results["plan"].get("graph_matches", False)
-    for name in ("chapter", "world"):
-        passed = passed and results[name].get("routed_to_expected_task") and results[name].get("writer_active_after_routing")
+    passed = all(
+        item.get("graph_matches") if name == "plan" else
+        item.get("routed_to_expected_task") and item.get("writer_active_after_routing")
+        and item.get("old_writer_candidate_rejected")
+        for name, item in results.items()
+    )
     raise SystemExit(0 if passed else 1)

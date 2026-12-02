@@ -72,6 +72,9 @@ fn create(state: &mut Project, title: &str, text: &str, dependencies: Vec<u64>) 
             text: text.into(),
             priority: false,
             dependencies,
+            key: None,
+            after: vec![],
+            team: Team::Development,
         }],
     )
 }
@@ -193,7 +196,7 @@ async fn novel_replans_five_chapters_across_two_live_edits() -> Result<()> {
     };
     tokio::select! {
         result = tokio::time::timeout(Duration::from_secs(180), scenario) => result??,
-        result = serve(&mut engine, &store, &manager, 48) => {
+        result = serve(&mut engine, &store, &manager, 48, Lane::Combined) => {
             result?;
             anyhow::bail!("Scheduler stopped before final review");
         },

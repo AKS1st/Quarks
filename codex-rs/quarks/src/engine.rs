@@ -1,13 +1,14 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use codex_app_server_client::{
     DEFAULT_IN_PROCESS_CHANNEL_CAPACITY, EmbeddedNetworkPolicy, EnvironmentManager,
-    ExecServerRuntimeOptions, InProcessAppServerClient, InProcessClientStartArgs,
-    InProcessServerEvent,
+    ExecServerRuntimeOptions, InProcessAppServerClient, InProcessAppServerRequestHandle,
+    InProcessClientStartArgs, InProcessServerEvent,
 };
 use codex_app_server_protocol::{ClientRequest, JSONRPCErrorError};
 use codex_arg0::Arg0DispatchPaths;
@@ -21,11 +22,15 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::sandbox::SandboxType;
 use codex_worktree::{WorktreeManager, WorktreeSettings};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 
 pub const DEFAULT_MODEL: &str = "gpt-5.6-luna";
 
 pub(crate) trait Execution {
     async fn thread(&mut self, cwd: &Path, routing: bool) -> Result<String>;
+    async fn manager_thread(&mut self, cwd: &Path, _saved: Option<&str>) -> Result<String> {
+        self.thread(cwd, true).await
+    }
     async fn dispatch(
         &mut self,
         thread: &str,
@@ -38,7 +43,7 @@ pub(crate) trait Execution {
 
 pub struct Engine {
     client: InProcessAppServerClient,
-    request: i64,
+    request: Arc<AtomicI64>,
     model: String,
     pub worktrees: WorktreeManager,
 }
@@ -149,7 +154,7 @@ impl Engine {
         .await?;
         let mut engine = Self {
             client,
-            request: 0,
+            request: Arc::new(AtomicI64::new(0)),
             model,
             worktrees,
         };
@@ -172,14 +177,53 @@ impl Engine {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.request += 1;
-        let request: ClientRequest = serde_json::from_value(json!({
-            "id": self.request, "method": method, "params": params,
-        }))?;
-        self.client
-            .request_typed(request)
-            .await
-            .with_context(|| method.to_owned())
+        call(&self.client.request_handle(), &self.request, method, params).await
+    }
+
+    pub fn execution(&self, events: broadcast::Receiver<Value>) -> EngineExecution {
+        EngineExecution {
+            handle: self.client.request_handle(),
+            request: self.request.clone(),
+            model: self.model.clone(),
+            events,
+            manager: None,
+        }
+    }
+
+    pub async fn forward_events(&mut self, events: &broadcast::Sender<Value>) -> Result<()> {
+        loop {
+            match self
+                .client
+                .next_event()
+                .await
+                .context("Embedded App Server disconnected")?
+            {
+                InProcessServerEvent::ServerNotification(notice) => {
+                    let event = serde_json::to_value(notice)?;
+                    if event["method"] == "turn/completed"
+                        || (event["method"] == "item/completed"
+                            && event["params"]["item"]["type"] == "agentMessage")
+                    {
+                        let _ = events.send(event);
+                    }
+                }
+                InProcessServerEvent::ServerRequest(request) => {
+                    self.client
+                        .reject_server_request(
+                            request.id().clone(),
+                            JSONRPCErrorError {
+                                code: -32601,
+                                message: "Interactive requests need operator intervention".into(),
+                                data: None,
+                            },
+                        )
+                        .await?;
+                }
+                InProcessServerEvent::Lagged { skipped } => {
+                    bail!("Embedded App Server dropped {skipped} events");
+                }
+            }
+        }
     }
 
     pub async fn shutdown(self) -> Result<()> {
@@ -190,23 +234,59 @@ impl Engine {
     }
 }
 
-impl Execution for Engine {
-    async fn thread(&mut self, cwd: &Path, routing: bool) -> Result<String> {
+async fn call(
+    handle: &InProcessAppServerRequestHandle,
+    counter: &AtomicI64,
+    method: &str,
+    params: Value,
+) -> Result<Value> {
+    let request: ClientRequest = serde_json::from_value(json!({
+        "id": counter.fetch_add(1, Ordering::Relaxed) + 1, "method": method, "params": params,
+    }))?;
+    handle
+        .request_typed(request)
+        .await
+        .with_context(|| method.to_owned())
+}
+
+pub struct EngineExecution {
+    handle: InProcessAppServerRequestHandle,
+    request: Arc<AtomicI64>,
+    model: String,
+    events: broadcast::Receiver<Value>,
+    manager: Option<String>,
+}
+
+impl EngineExecution {
+    async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        call(&self.handle, &self.request, method, params).await
+    }
+
+    async fn start_thread(&self, cwd: &Path, read_only: bool, ephemeral: bool) -> Result<String> {
+        let sandbox = if read_only {
+            "read-only"
+        } else {
+            "workspace-write"
+        };
         let result = self
             .call(
                 "thread/start",
                 json!({
-                    "cwd": cwd, "model": self.model, "approvalPolicy": "never", "ephemeral": routing,
-                    "sandbox": if routing { "read-only" } else { "workspace-write" },
+                    "cwd": cwd, "model": self.model, "approvalPolicy": "never",
+                    "ephemeral": ephemeral, "sandbox": sandbox,
                 }),
             )
             .await?;
+        self.checked_thread(&result, read_only)
+    }
+
+    fn checked_thread(&self, result: &Value, read_only: bool) -> Result<String> {
         ensure!(
             result["model"] == self.model,
             "Unexpected model: {}",
             result["model"]
         );
-        let expected = if routing {
+        let expected = if read_only {
             "readOnly"
         } else {
             "workspaceWrite"
@@ -218,6 +298,30 @@ impl Execution for Engine {
         );
         string(&result["thread"]["id"])
     }
+}
+
+impl Execution for EngineExecution {
+    async fn thread(&mut self, cwd: &Path, routing: bool) -> Result<String> {
+        self.start_thread(cwd, routing, routing).await
+    }
+
+    async fn manager_thread(&mut self, cwd: &Path, saved: Option<&str>) -> Result<String> {
+        if let Some(thread) = &self.manager {
+            return Ok(thread.clone());
+        }
+        let thread =
+            if let Some(thread) = saved {
+                let result = self.call("thread/resume", json!({
+                "threadId": thread, "cwd": cwd, "excludeTurns": true, "model": self.model,
+                "approvalPolicy": "never", "sandbox": "read-only",
+            })).await?;
+                self.checked_thread(&result, true)?
+            } else {
+                self.start_thread(cwd, true, false).await?
+            };
+        self.manager = Some(thread.clone());
+        Ok(thread)
+    }
 
     async fn dispatch(
         &mut self,
@@ -225,6 +329,7 @@ impl Execution for Engine {
         prompt: String,
         schema: Option<Value>,
     ) -> Result<String> {
+        self.events = self.events.resubscribe();
         let result = self
             .call(
                 "turn/start",
@@ -253,28 +358,8 @@ impl Execution for Engine {
     async fn wait(&mut self, thread: &str, turn: &str) -> Result<(Value, String)> {
         let mut answer = String::new();
         loop {
-            let event = tokio::time::timeout(Duration::from_secs(180), self.client.next_event())
-                .await?
-                .context("Embedded App Server disconnected")?;
-            let event = match event {
-                InProcessServerEvent::ServerNotification(notice) => serde_json::to_value(notice)?,
-                InProcessServerEvent::ServerRequest(request) => {
-                    self.client
-                        .reject_server_request(
-                            request.id().clone(),
-                            JSONRPCErrorError {
-                                code: -32601,
-                                message: "Interactive requests need operator intervention".into(),
-                                data: None,
-                            },
-                        )
-                        .await?;
-                    continue;
-                }
-                InProcessServerEvent::Lagged { skipped } => {
-                    bail!("Embedded App Server dropped {skipped} events");
-                }
-            };
+            let event =
+                tokio::time::timeout(Duration::from_secs(180), self.events.recv()).await??;
             let params = &event["params"];
             if params["threadId"] != thread {
                 continue;

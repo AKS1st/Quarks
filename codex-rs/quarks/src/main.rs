@@ -12,8 +12,8 @@ use codex_worktree::WorktreeManager;
 use uuid::Uuid;
 
 use crate::engine::{DEFAULT_MODEL, Engine};
-use crate::project::{Input, Status, Store};
-use crate::worker::git;
+use crate::project::{Input, Status, Store, Team};
+use crate::worker::{Lane, git};
 
 #[derive(Parser)]
 #[command(name = "quarks", about = "Quarks project inbox and scheduler", version)]
@@ -40,6 +40,12 @@ enum Action {
         /// Separate directory for candidate worktrees.
         #[arg(long)]
         worktree_root: Option<PathBuf>,
+        /// Baseline commit for team execution, pinned on first start (defaults to HEAD).
+        #[arg(long)]
+        stable_ref: Option<String>,
+        /// Persistently enable or disable independent agent review and bounded rework.
+        #[arg(long)]
+        auto_review: Option<bool>,
         /// Windows sandbox implementation for this launch.
         #[arg(long, value_parser = ["elevated", "unelevated", "mxc"])]
         windows_sandbox: Option<String>,
@@ -67,6 +73,12 @@ enum Action {
         #[arg(value_parser = parse_task)]
         task: u64,
         revision: u64,
+        candidate: String,
+    },
+    /// Set an accepted development commit as the baseline for future tasks.
+    Promote {
+        #[arg(value_parser = parse_task)]
+        task: u64,
         candidate: String,
     },
     /// Requeue a blocked task or message.
@@ -110,6 +122,8 @@ fn main() -> Result<()> {
                 max_turns,
                 engine_home,
                 worktree_root,
+                stable_ref,
+                auto_review,
                 windows_sandbox,
                 model,
             } => {
@@ -122,6 +136,46 @@ fn main() -> Result<()> {
                     .open(directory.join("native-service.lock"))?;
                 lock.try_lock()
                     .context("Another Quarks service may hold this project")?;
+                let requested = stable_ref
+                    .map(|reference| {
+                        git(
+                            &repo,
+                            &[
+                                "rev-parse",
+                                "--verify",
+                                "--end-of-options",
+                                &format!("{reference}^{{commit}}"),
+                            ],
+                        )
+                    })
+                    .transpose()?;
+                store
+                    .update(|project| {
+                        if let Some(pinned) = &project.stable {
+                            ensure!(
+                                requested.as_ref().is_none_or(|sha| sha == pinned),
+                                "Project baseline is already pinned to {pinned}"
+                            );
+                        } else {
+                            project.stable = Some(match requested {
+                                Some(sha) => sha,
+                                None => git(&repo, &["rev-parse", "HEAD"])?,
+                            });
+                        }
+                        if let Some(enabled) = auto_review {
+                            project.auto_review = enabled;
+                        }
+                        for message in &mut project.messages {
+                            if message.status == Status::Running {
+                                message.status = Status::Queued;
+                            }
+                        }
+                        for task in &mut project.tasks {
+                            task.reviews.retain(|review| review.verdict.is_some());
+                        }
+                        Ok(())
+                    })
+                    .await?;
                 let mut engine =
                     Engine::start(paths, &repo, engine_home, windows_sandbox, model).await?;
                 let mut settings = engine.worktrees.settings().clone();
@@ -129,9 +183,16 @@ fn main() -> Result<()> {
                     settings.root = std::path::absolute(root)?;
                 }
                 let worktrees = WorktreeManager::new(settings);
+                let (events, _) = tokio::sync::broadcast::channel(256);
+                let mut routing = engine.execution(events.subscribe());
+                let mut development = engine.execution(events.subscribe());
+                let mut research = engine.execution(events.subscribe());
                 println!("Quarks running for {}", repo.display());
                 let outcome = tokio::select! {
-                    result = worker::serve(&mut engine, &store, &worktrees, max_turns) => result,
+                    result = engine.forward_events(&events) => result,
+                    result = worker::serve(&mut routing, &store, &worktrees, max_turns, Lane::Manager) => result,
+                    result = worker::serve(&mut development, &store, &worktrees, max_turns, Lane::Team(Team::Development)) => result,
+                    result = worker::serve(&mut research, &store, &worktrees, max_turns, Lane::Team(Team::Research)) => result,
                     signal = shutdown_signal() => signal.context("Listen for shutdown"),
                 };
                 let shutdown = engine.shutdown().await;
@@ -159,6 +220,9 @@ fn main() -> Result<()> {
                     return Ok(());
                 }
                 println!("Model turns reserved: {}", project.turns);
+                if let Some(sha) = &project.stable {
+                    println!("Stable baseline: {sha}");
+                }
                 for entry in &project.messages {
                     if entry.status != Status::Accepted {
                         println!(
@@ -172,8 +236,8 @@ fn main() -> Result<()> {
                 }
                 for task in &project.tasks {
                     println!(
-                        "T{} · {:?} · {} (revision {})",
-                        task.id, task.status, task.title, task.revision
+                        "T{} · {:?} · {:?} · {} (revision {})",
+                        task.id, task.team, task.status, task.title, task.revision
                     );
                     if task.status == Status::Queued && project.dependencies(task).is_none() {
                         println!(
@@ -205,6 +269,12 @@ fn main() -> Result<()> {
                     .update(|project| project.accept(task, revision, &candidate))
                     .await?;
                 println!("Accepted T{task} revision {revision}: {candidate}");
+            }
+            Action::Promote { task, candidate } => {
+                store
+                    .update(|project| project.promote(task, &candidate))
+                    .await?;
+                println!("Stable baseline: {candidate}");
             }
             Action::Retry { task, input } => {
                 store
