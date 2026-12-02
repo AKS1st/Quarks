@@ -390,8 +390,11 @@ mod tests {
     use std::path::PathBuf;
     use tokio::sync::Notify;
 
+    mod novel;
+
     struct Fixture<'a> {
-        release_theme: &'a Notify,
+        release: &'a Notify,
+        pause_once: Vec<String>,
         cwd: PathBuf,
         request: Value,
         sequence: u32,
@@ -439,14 +442,22 @@ mod tests {
             let requirements = self.request["requirements"]
                 .as_array()
                 .context("Expected task requirements")?;
-            if title == "theme" && requirements.len() == 1 {
-                self.release_theme.notified().await;
+            if let Some(index) = self.pause_once.iter().position(|item| item == title) {
+                self.pause_once.remove(index);
+                self.release.notified().await;
             }
             let text = requirements
                 .last()
                 .and_then(|item| item["text"].as_str())
                 .context("Expected revision text")?;
-            std::fs::write(self.cwd.join(format!("{title}.txt")), text)?;
+            let content = if let Some(chapter) = title.strip_prefix("draft-") {
+                novel::draft(&self.cwd, chapter)?
+            } else if let Some(chapter) = title.strip_prefix("review-") {
+                novel::review(&self.cwd, chapter.parse()?)?
+            } else {
+                text.to_owned()
+            };
+            std::fs::write(self.cwd.join(format!("{title}.txt")), content)?;
             Ok((result, text.to_owned()))
         }
     }
@@ -481,7 +492,8 @@ mod tests {
         let store = Store::open(&directory, &repo).await?;
         let release_theme = Notify::new();
         let mut engine = Fixture {
-            release_theme: &release_theme,
+            release: &release_theme,
+            pause_once: vec!["theme".into()],
             cwd: PathBuf::new(),
             request: Value::Null,
             sequence: 0,
