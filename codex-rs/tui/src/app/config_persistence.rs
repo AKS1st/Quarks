@@ -514,6 +514,16 @@ impl App {
         self.refresh_server_version_overview_notice(CODEX_CLI_VERSION);
         // Copy preferences read directly by the live widget. Other preferences have runtime
         // caches and are adopted when the widget is replaced.
+        let terminal_width = self.transcript_reflow.last_observed_width();
+        let previous_width = terminal_width.map(|width| self.chat_widget.history_wrap_width(width));
+        self.chat_widget.local_settings.tui.max_conversation_width =
+            self.local_settings.tui.max_conversation_width;
+        // A config reload can change the wrap width without a terminal resize.
+        if previous_width != terminal_width.map(|width| self.chat_widget.history_wrap_width(width))
+        {
+            self.transcript_reflow.schedule_immediate();
+            self.chat_widget.request_redraw();
+        }
         self.chat_widget
             .local_settings
             .tui
@@ -565,7 +575,6 @@ impl App {
 
     pub(super) async fn rebuild_config_for_resume_or_fallback(
         &self,
-        current_cwd: &Path,
         resume_cwd: PathBuf,
         fallback: (&Config, &crate::local_settings::LocalSettings),
         target: &AppServerTarget,
@@ -579,7 +588,7 @@ impl App {
                 Ok((config, local_settings))
             }
             Err(err) => {
-                if crate::session_resume::cwds_differ(current_cwd, &resume_cwd) {
+                if crate::session_resume::cwds_differ(fallback.0.cwd.as_path(), &resume_cwd) {
                     Err(err)
                 } else {
                     let resume_cwd_display = resume_cwd.display().to_string();
@@ -2187,12 +2196,10 @@ theme = "dracula"
         app.config.codex_home = codex_home.path().to_path_buf().abs();
         std::fs::write(codex_home.path().join("config.toml"), "[broken")?;
         let current_config = app.config.clone();
-        let current_cwd = current_config.cwd.clone();
 
         let resume_config = app
             .rebuild_config_for_resume_or_fallback(
-                &current_cwd,
-                current_cwd.to_path_buf(),
+                current_config.cwd.to_path_buf(),
                 (&app.config, &app.local_settings),
                 &app.app_server_target,
             )
@@ -2208,13 +2215,11 @@ theme = "dracula"
         let codex_home = tempdir()?;
         app.config.codex_home = codex_home.path().to_path_buf().abs();
         std::fs::write(codex_home.path().join("config.toml"), "[broken")?;
-        let current_cwd = app.config.cwd.clone();
         let next_cwd_tmp = tempdir()?;
         let next_cwd = next_cwd_tmp.path().to_path_buf();
 
         let result = app
             .rebuild_config_for_resume_or_fallback(
-                &current_cwd,
                 next_cwd,
                 (&app.config, &app.local_settings),
                 &app.app_server_target,

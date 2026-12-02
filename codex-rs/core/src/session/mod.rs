@@ -290,6 +290,7 @@ mod review;
 mod rollout_budget;
 mod rollout_reconstruction;
 mod sampling_interrupt;
+mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
 pub(crate) mod command_approval;
 #[allow(clippy::module_inception)]
@@ -501,6 +502,7 @@ pub(crate) enum ForkPersistence {
     CopiedDeferred,
     Referenced {
         history_base: Option<HistoryPosition>,
+        last_inherited_turn_id: Option<String>,
         inherited_item_count: usize,
         inherited_history_visibility: InheritedHistoryVisibility,
     },
@@ -1469,6 +1471,23 @@ async fn thread_title_from_thread_store(
 
     let title = thread.name.as_deref()?.trim();
     (!title.is_empty() && thread.preview.trim() != title).then(|| title.to_string())
+}
+
+#[instrument(
+    name = "tool_contributor.prepare_for_step",
+    level = "info",
+    skip_all,
+    fields(contributor = contributor.trace_name())
+)]
+async fn prepare_tool_contributor_for_step(
+    contributor: &dyn codex_extension_api::ToolContributor,
+    input: codex_extension_api::StepPreparationInput<'_>,
+    cancellation_token: &CancellationToken,
+) -> Result<(), codex_async_utils::CancelErr> {
+    contributor
+        .prepare_for_step(input)
+        .or_cancel(cancellation_token)
+        .await
 }
 
 impl Session {
@@ -2988,7 +3007,11 @@ impl Session {
             let host_outcome = reporter.is_some().then(|| outcome.clone());
             self.services
                 .agent_control
-                .turn_finished(outcome, &self.services.rollout_thread_trace)
+                .turn_finished(
+                    outcome,
+                    turn_context.multi_agent_version,
+                    &self.services.rollout_thread_trace,
+                )
                 .await;
             host_outcome
         } else {
@@ -4138,11 +4161,9 @@ impl Session {
         // A live Cancel interrupts the turn servicing the prompt, which can differ from its origin.
         let turn_id = turn.task.as_ref().map(|task| &task.turn_context.sub_id);
         let pending = turn
-            .turn_state
-            .lock()
-            .await
-            .remove_pending_approval(approval_id, expected_turn_id)?;
-        (!pending.sender.is_closed()).then(|| (pending, turn_id.cloned()))
+            .take_pending_approval(approval_id, expected_turn_id)
+            .await?;
+        Some((pending, turn_id.cloned()))
     }
 
     pub async fn notify_approval(&self, approval_id: &str, decision: ReviewDecision) {
@@ -4909,8 +4930,9 @@ impl Session {
                 })
                 .collect::<Vec<_>>();
             for contributor in self.services.extensions.tool_contributors() {
-                contributor
-                    .prepare_for_step(codex_extension_api::StepPreparationInput {
+                prepare_tool_contributor_for_step(
+                    contributor.as_ref(),
+                    codex_extension_api::StepPreparationInput {
                         turn_id: &turn_context.sub_id,
                         ready_selected_capability_roots: &accessed_roots,
                         executor_capability_discovery: skill_discovery,
@@ -4920,9 +4942,10 @@ impl Session {
                         thread_store: &self.services.thread_extension_data,
                         turn_store: turn_context.extension_data.as_ref(),
                         step_store: &extension_data,
-                    })
-                    .or_cancel(cancellation_token)
-                    .await?;
+                    },
+                    cancellation_token,
+                )
+                .await?;
             }
             drop(catalogs);
             extension_data.insert(selected_plugins);
@@ -4950,6 +4973,7 @@ impl Session {
         Ok(Arc::new(StepContext {
             active_collaboration_mode,
             sampled_through_sequence: None,
+            worker_self_stop: None,
             serving_assessment: None,
             guardian_probe: None,
             hook_rewrote_input: false,
@@ -5207,13 +5231,6 @@ impl Session {
                     let mut world_state_baseline = world_state_baseline;
                     if let Some(previous) = state.history.world_state_baseline() {
                         world_state_baseline.retain_input_context(previous);
-                    }
-                    let context = world_state_baseline
-                        .restore_input_context(state.history.annotated_items(), &mut items);
-                    if !context.is_empty() {
-                        items = compact::insert_initial_context_before_last_real_user_or_summary(
-                            items, context,
-                        );
                     }
                     CompactedHistoryReplacement {
                         items,
@@ -5828,12 +5845,14 @@ impl Session {
         let turn_context = step_context.turn.as_ref();
         let history = self.clone_history().await;
         let input_goal_ids = crate::context::UserGoalUpdate::message_ids(history.raw_items());
-        let retained_client_items = crate::compact_remote_v2::retained_client_items(
+        let mut retained_client_items = crate::compact_remote_v2::retained_client_items(
             history.annotated_items(),
             &history.file_audio_durations,
             ResponseItemEnvelope::is_always_retained,
             Some(&turn_context.config.features),
         );
+        crate::context::world_state::ActiveInputContext::from_history(&history)
+            .retain(history.annotated_items(), &mut retained_client_items);
         // Resolve the roster before allocating a new context window.
         let rendered = world_state.render_full_with_host_roster().await;
         let (window_number, window_ids) = self.state.lock().await.start_new_context_window();

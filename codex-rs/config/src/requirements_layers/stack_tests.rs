@@ -1517,10 +1517,12 @@ fn hostname_resolver_is_not_called_without_remote_sandbox_config() {
 allowed_sandbox_modes = ["read-only"]
 "#,
         )],
+        /*resolution*/ None,
         || {
             calls.set(calls.get() + 1);
             Some("build-01.example.com".to_string())
         },
+        HookDirectoryField::current_platform(),
     )
     .expect("compose requirements")
     .expect("requirements present")
@@ -1561,10 +1563,12 @@ allowed_sandbox_modes = ["workspace-write"]
 "#,
             ),
         ],
+        /*resolution*/ None,
         || {
             calls.set(calls.get() + 1);
             Some("build-01.example.com".to_string())
         },
+        HookDirectoryField::current_platform(),
     )
     .expect("compose requirements")
     .expect("requirements present")
@@ -2295,6 +2299,42 @@ requires_openai_auth = false
 }
 
 #[test]
+fn gateway_keeps_provider_auth_out_of_config_server_oauth() {
+    let expected = expected_requirements(format!(
+        "[config_server]\nbase_url = 'https://gateway.example'\n[config_server.oauth]\n{GATEWAY_AUTH}"
+    ));
+    for (opt_in, requires_openai_auth) in [("", false), ("requires_openai_auth = true", true)] {
+        let entry = RequirementsLayerEntry::from_toml(
+            mdm_gateway().source,
+            format!(
+                r#"
+[gateway]
+base_url = "https://gateway.example"
+{opt_in}
+[gateway.auth]
+{GATEWAY_AUTH}
+[gateway.auth.delivery]
+kind = "header"
+name = "X-Gateway-Authorization"
+"#
+            ),
+        );
+        let requirements = compose(vec![entry]).unwrap().unwrap();
+        assert_eq!(requirements.config_server, expected.config_server);
+        let providers = requirements.model_providers.unwrap();
+        let provider = &providers["gateway"];
+        assert_eq!(provider.requires_openai_auth, requires_openai_auth);
+        assert_eq!(
+            provider.gateway_oauth.as_ref().unwrap().delivery(),
+            &codex_model_provider_info::GatewayOAuthDelivery::Header {
+                name: "X-Gateway-Authorization".into(),
+                scheme: "Bearer".into(),
+            }
+        );
+    }
+}
+
+#[test]
 fn remote_requirements_cannot_enroll_or_reroute_gateway() {
     for (contents, field) in [
         (
@@ -2321,12 +2361,16 @@ fn gateway_rejects_invalid_enrollment() {
     };
     for (contents, error) in [
         (named_gateway(" "), "gateway.name"),
+        ("[gateway]\nbase_url = 'https://gateway.example'\n[gateway.auth]\nauthorization_url = 'https://login.example/authorize'".to_string(), "token_url"),
+        ("[gateway]\nbase_url = 'https://gateway.example'\n[gateway.auth]\nclient_di = 'typo'".to_string(), "gateway"),
+        (
+            format!(
+                "[gateway]\nbase_url = 'https://gateway.example'\nrequires_openai_auth = true\n[gateway.auth]\n{GATEWAY_AUTH}"
+            ),
+            "Header conflict",
+        ),
         (named_gateway("OpenAI"), "gateway.name"),
         (named_gateway("Azure"), "gateway.name"),
-        (
-            "[gateway]\nbase_url = 'https://gateway.example'".to_string(),
-            "auth",
-        ),
         (
             format!(
                 "[gateway]\nbase_url = 'http://gateway.example'\n[gateway.auth]\n{GATEWAY_AUTH}"

@@ -3,6 +3,7 @@ use super::super::test_support::render_section_cases;
 use super::*;
 use crate::context::world_state::test_support::FragmentSectionTestExt as _;
 use anyhow::Result;
+use codex_environment_id::RegisteredEnvironmentId;
 use codex_exec_server::LOCAL_ENVIRONMENT_ID;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::NetworkSandboxPolicy;
@@ -16,11 +17,12 @@ fn snapshots() -> Result<()> {
     use PreviousSectionState::Known;
     use PreviousSectionState::Unknown;
 
+    let registered = RegisteredEnvironmentId::new;
     let full = EnvironmentsState {
         environments: [
-            ("laptop".to_string(), primary("file:///repo", "zsh")?),
+            (registered("laptop"), primary("file:///repo", "zsh")?),
             (
-                "devbox".to_string(),
+                registered("devbox"),
                 available("file:///workspace", "bash")?,
             ),
         ]
@@ -30,9 +32,9 @@ fn snapshots() -> Result<()> {
     };
     let before_environment_changes = EnvironmentsState {
         environments: [
-            ("laptop".to_string(), primary("file:///repo", "bash")?),
-            ("devbox".to_string(), starting("file:///workspace")?),
-            ("old".to_string(), available("file:///old", "sh")?),
+            (registered("laptop"), primary("file:///repo", "bash")?),
+            (registered("devbox"), starting("file:///workspace")?),
+            (registered("old"), available("file:///old", "sh")?),
         ]
         .into_iter()
         .collect(),
@@ -40,12 +42,12 @@ fn snapshots() -> Result<()> {
     };
     let after_environment_changes = EnvironmentsState {
         environments: [
-            ("laptop".to_string(), primary("file:///repo", "zsh")?),
+            (registered("laptop"), primary("file:///repo", "zsh")?),
             (
-                "devbox".to_string(),
+                registered("devbox"),
                 available("file:///workspace", "powershell")?,
             ),
-            ("remote".to_string(), starting("file:///remote")?),
+            (registered("remote"), starting("file:///remote")?),
         ]
         .into_iter()
         .collect(),
@@ -53,7 +55,7 @@ fn snapshots() -> Result<()> {
     };
     let environments = EnvironmentsState {
         environments: [(
-            LOCAL_ENVIRONMENT_ID.to_string(),
+            registered(LOCAL_ENVIRONMENT_ID),
             available("file:///repo", "zsh")?,
         )]
         .into_iter()
@@ -92,7 +94,7 @@ fn snapshots() -> Result<()> {
     };
     let foreign_windows = EnvironmentsState {
         environments: [(
-            "remote".to_string(),
+            registered("remote"),
             available("file:///C:/windows", "powershell")?,
         )]
         .into_iter()
@@ -106,7 +108,7 @@ fn snapshots() -> Result<()> {
     };
     let unknown_shell = EnvironmentsState {
         environments: [(
-            LOCAL_ENVIRONMENT_ID.to_string(),
+            registered(LOCAL_ENVIRONMENT_ID),
             EnvironmentState {
                 cwd: PathUri::parse("file:///repo")?,
                 status: EnvironmentStatus::Available,
@@ -123,7 +125,7 @@ fn snapshots() -> Result<()> {
     };
     let known_shell = EnvironmentsState {
         environments: [(
-            LOCAL_ENVIRONMENT_ID.to_string(),
+            registered(LOCAL_ENVIRONMENT_ID),
             available("file:///repo", "zsh")?,
         )]
         .into_iter()
@@ -132,7 +134,7 @@ fn snapshots() -> Result<()> {
     };
     let legacy_environment = EnvironmentsState {
         environments: [(
-            LOCAL_ENVIRONMENT_ID.to_string(),
+            registered(LOCAL_ENVIRONMENT_ID),
             available("file:///repo", "bash")?,
         )]
         .into_iter()
@@ -162,10 +164,11 @@ fn snapshots() -> Result<()> {
 
 #[test]
 fn changing_primary_environment_updates_model_context_and_persisted_state() -> Result<()> {
+    let registered = RegisteredEnvironmentId::new;
     let before = EnvironmentsState {
         environments: [
-            ("local".to_string(), primary("file:///local", "bash")?),
-            ("remote".to_string(), available("file:///remote", "zsh")?),
+            (registered("local"), primary("file:///local", "bash")?),
+            (registered("remote"), available("file:///remote", "zsh")?),
         ]
         .into_iter()
         .collect(),
@@ -173,8 +176,8 @@ fn changing_primary_environment_updates_model_context_and_persisted_state() -> R
     };
     let after = EnvironmentsState {
         environments: [
-            ("local".to_string(), available("file:///local", "bash")?),
-            ("remote".to_string(), primary("file:///remote", "zsh")?),
+            (registered("local"), available("file:///local", "bash")?),
+            (registered("remote"), primary("file:///remote", "zsh")?),
         ]
         .into_iter()
         .collect(),
@@ -223,17 +226,23 @@ fn changing_primary_environment_updates_model_context_and_persisted_state() -> R
     Ok(())
 }
 
-#[test]
-fn legacy_single_environment_snapshot_preserves_environment_and_refreshes_date() -> Result<()> {
+#[test_case::test_case("local")]
+#[test_case::test_case("env007"; "registered name resembles an alias")]
+fn legacy_single_environment_snapshot_preserves_environment_and_refreshes_date(
+    registered: &str,
+) -> Result<()> {
     let environment = EnvironmentsState {
-        environments: [("local".to_string(), primary("file:///repo", "bash")?)]
-            .into_iter()
-            .collect(),
+        environments: [(
+            RegisteredEnvironmentId::new(registered),
+            primary("file:///repo", "bash")?,
+        )]
+        .into_iter()
+        .collect(),
         ..Default::default()
     };
     let mut legacy_value = json!({
         "environments": {
-            "local": {
+            (registered): {
                 "cwd": PathUri::parse("file:///repo")?.inferred_native_path_string(),
                 "status": "available",
                 "shell": "bash",
@@ -254,12 +263,8 @@ fn legacy_single_environment_snapshot_preserves_environment_and_refreshes_date()
                 .render_fragment_diff(PreviousSectionState::Absent)
                 .0
                 .unwrap()
-        )?["environments"]["local"],
-        json!({
-            "cwd": PathUri::parse("file:///repo")?.inferred_native_path_string(),
-            "status": "available",
-            "shell": "bash",
-        })
+        )?["environments"],
+        legacy_value["environments"]
     );
 
     let environment = EnvironmentsState {
@@ -298,10 +303,72 @@ fn legacy_single_environment_snapshot_preserves_environment_and_refreshes_date()
     Ok(())
 }
 
+/// Removal after resume uses the recorded alias, and an empty window keeps its naming mode.
+#[test]
+fn assigned_snapshot_survives_resume_and_last_removal() -> Result<()> {
+    let mut saved = json!({
+        "uses_model_ids": true,
+        "current_date": null,
+        "timezone": null,
+        "network": null,
+        "filesystem": null,
+        "subagents": null,
+        "environments": {
+            "ci": { "model_id": 731, "cwd": "/repo", "status": "available", "shell": "bash" }
+        }
+    });
+    let previous: EnvironmentsSnapshot = serde_json::from_value(saved.clone())?;
+    assert_eq!(serde_json::to_value(&previous)?, saved);
+
+    let empty = EnvironmentsState {
+        environments: Environments::Assigned(Vec::new()),
+        ..Default::default()
+    };
+    let (snapshot, removal) = empty.render_fragment_diff(PreviousSectionState::Known(&previous));
+    assert_eq!(
+        removal.unwrap().render().expect_text(),
+        "<environment_context>\n  <environments>\n    <environment id=\"env731\" status=\"unavailable\" />\n  </environments>\n</environment_context>"
+    );
+    let snapshot: EnvironmentsSnapshot =
+        serde_json::from_value(serde_json::to_value(snapshot.unwrap())?)?;
+    saved["environments"] = json!({});
+    assert_eq!(serde_json::to_value(snapshot)?, saved);
+    Ok(())
+}
+
+/// A mismatched naming mode gives us no reliable name for a detached executor.
+#[test]
+fn inconsistent_saved_names_refresh_context_without_guessing_removals() -> Result<()> {
+    let current = EnvironmentsState {
+        environments: [(
+            RegisteredEnvironmentId::new("local"),
+            primary("file:///repo", "bash")?,
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    for (uses_model_ids, model_id) in [(true, None), (false, Some(731))] {
+        let previous = serde_json::from_value(json!({
+            "uses_model_ids": uses_model_ids,
+            "environments": {
+                "ci": { "model_id": model_id, "cwd": "/repo", "status": "available", "shell": "bash" }
+            }
+        }))?;
+        let (_, update) = current.render_fragment_diff(PreviousSectionState::Known(&previous));
+        assert_eq!(
+            update.unwrap().render().expect_text(),
+            current.render().expect_text()
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn crossing_single_environment_boundary_restates_current_environments() -> Result<()> {
+    let registered = RegisteredEnvironmentId::new;
     let single = EnvironmentsState {
-        environments: [("local".to_string(), primary("file:///local", "bash")?)]
+        environments: [(registered("local"), primary("file:///local", "bash")?)]
             .into_iter()
             .collect(),
         ..Default::default()
@@ -313,14 +380,14 @@ fn crossing_single_environment_boundary_restates_current_environments() -> Resul
         let multiple = EnvironmentsState {
             environments: [
                 (
-                    "local".to_string(),
+                    registered("local"),
                     EnvironmentState {
                         is_primary: local_is_primary,
                         ..available("file:///local", "bash")?
                     },
                 ),
                 (
-                    "remote".to_string(),
+                    registered("remote"),
                     EnvironmentState {
                         is_primary: remote_is_primary,
                         ..available("file:///remote", "zsh")?
@@ -407,7 +474,7 @@ fn starting(cwd: &str) -> Result<EnvironmentState> {
 fn failure_context_is_escaped_incremental_and_cleared_on_recovery() -> Result<()> {
     let failed = EnvironmentsState {
         environments: [(
-            "remote".to_string(),
+            RegisteredEnvironmentId::new("remote"),
             EnvironmentState {
                 cwd: PathUri::parse("file:///workspace")?,
                 status: EnvironmentStatus::Failed,
@@ -445,7 +512,7 @@ fn failure_context_is_escaped_incremental_and_cleared_on_recovery() -> Result<()
     );
     let recovered = EnvironmentsState {
         environments: [(
-            "remote".to_string(),
+            RegisteredEnvironmentId::new("remote"),
             available("file:///workspace", "bash")?,
         )]
         .into_iter()
@@ -488,15 +555,13 @@ fn failure_context_limits_total_detail_bytes_at_utf8_boundaries() {
             })
             .collect(),
     };
-    let states = environment_states(
+    let states: Vec<_> = environment_states(
         &snapshot,
         /*per_environment*/ false,
         FileSystemFormat::Full,
-    );
-    let details: Vec<_> = states
-        .values()
-        .map(|state| state.error.as_deref())
-        .collect();
+    )
+    .collect();
+    let details: Vec<_> = states.iter().map(|state| state.error.as_deref()).collect();
     let truncated = "界".repeat(85);
     assert_eq!(
         details,

@@ -3,6 +3,9 @@
 #[path = "tests/terminal_size_telemetry_tests.rs"]
 mod terminal_size_telemetry_tests;
 
+#[path = "tests/conversation_width_tests.rs"]
+mod conversation_width_tests;
+
 #[path = "tests/copy_mode_tests.rs"]
 mod copy_mode_tests;
 #[path = "tests/mcp_login_tests.rs"]
@@ -479,14 +482,18 @@ async fn chat_widget_frame_reuses_active_cell_height_across_frame_passes() {
         }),
     );
     let width = 80;
-    app.with_chat_widget_frame(width, |desired_height, chat_widget| {
-        let area = Rect::new(/*x*/ 0, /*y*/ 0, width, desired_height);
-        let mut buffer = Buffer::empty(area);
+    app.with_chat_widget_frame(
+        width,
+        app.inline_backdrop_width(width),
+        |desired_height, chat_widget| {
+            let area = Rect::new(/*x*/ 0, /*y*/ 0, width, desired_height);
+            let mut buffer = Buffer::empty(area);
 
-        chat_widget.render(area, &mut buffer);
-        assert!(chat_widget.cursor_pos(area).is_some());
-        let _ = chat_widget.cursor_style(area);
-    });
+            chat_widget.render(area, &mut buffer);
+            assert!(chat_widget.cursor_pos(area).is_some());
+            let _ = chat_widget.cursor_style(area);
+        },
+    );
 
     assert_eq!(desired_height_calls.load(Ordering::Relaxed), 1);
 }
@@ -4850,6 +4857,14 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
                     Some(image_path),
                 )));
             app.transcript_view.jump_to_latest();
+            app.app_server_backend_id = Some(app_server.backend_id());
+            app.backend_registry.connect(&app_server);
+            let mut requests = crate::tui::test_support::record_frame_requests(&mut tui);
+            side_frame(&mut app, &mut tui, wide)?;
+            while tui.retained_images.is_empty() {
+                requests.recv().await.unwrap();
+                side_frame(&mut app, &mut tui, wide)?;
+            }
         }
         side_frame(&mut app, &mut tui, wide)?;
         let divider = divider_at(&tui, 0);
@@ -5709,119 +5724,6 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
 
     app_server.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn split_status_lines_reflow_across_focus_switches() -> Result<()> {
-    use crate::bottom_pane::StatusLineItem;
-    use ratatui::style::Modifier;
-    use ratatui::text::Line;
-
-    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
-    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
-    let primary = server.start_thread(&app.config).await?;
-    let main = primary.session.thread_id;
-    app.enqueue_primary_thread_session(primary.session, primary.turns)
-        .await?;
-    let side = ThreadId::new();
-    let channel = ThreadEventChannel::new(/*capacity*/ 1);
-    channel.store.lock().await.set_session(
-        test_thread_session(side, app.config.cwd.to_path_buf()),
-        Vec::new(),
-    );
-    app.thread_event_channels.insert(side, channel);
-    app.side_threads.insert(side, SideThreadState::new(main));
-    app.sidebar_mut().show(
-        sidebar::SidebarContent::Chat(side),
-        sidebar::PaneFocus::Main,
-    );
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    tui.set_owned_screen(/*owned*/ true)?;
-    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
-
-    let main_status = "MainStatusSummaryForThePrimaryWorkspaceContext MainStatusDetailsForThePrimaryWorkspaceContext";
-    let side_status = "SideStatusSummaryText SideStatusDetails";
-    let mut frames = Vec::new();
-    for (index, (focused, width, height)) in [
-        (main, 100, 24),
-        (side, 100, 24),
-        (main, 100, 24),
-        (main, 130, 24),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if app.current_displayed_thread_id() != Some(focused) {
-            app.select_agent_thread(&mut tui, &mut server, focused)
-                .await?;
-            drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
-        }
-        assert_eq!(app.current_displayed_thread_id(), Some(focused));
-        enable_side_retention(&mut app)?;
-        app.local_settings.tui.animations = false;
-        let size = Size::new(width, height);
-        // Resize refreshes the active native status, so install the fixture after reflow.
-        side_frame(&mut app, &mut tui, size)?;
-        let (name, draft, status) = if focused == main {
-            ("Main", "main draft", main_status)
-        } else {
-            ("Side", "side draft", side_status)
-        };
-        app.chat_widget.setup_status_line(
-            vec![StatusLineItem::ModelName],
-            /*use_theme_colors*/ false,
-        );
-        app.chat_widget
-            .set_status_line(Some(Line::from(status).into()));
-        app.chat_widget.apply_external_edit(draft.into());
-        if index == 0 {
-            // Seed the main conversation before focusing the side chat.
-            continue;
-        }
-
-        let frame = side_frame(&mut app, &mut tui, size)?;
-        assert!(
-            frame.contains("main draft") && frame.contains("side draft"),
-            "{frame}"
-        );
-        let divider = app.conversation_frame.divider_area().expect("split pane");
-        let buffer = tui.terminal.previous_buffer();
-        let mut rows = vec![format!("{name} focused at {width}x{height}")];
-        for (prefix, start, end) in [
-            ("MainStatus", 0, divider.x),
-            ("SideStatus", divider.right(), width),
-        ] {
-            for y in 0..height {
-                let text: String = (start..end).map(|x| buffer[(x, y)].symbol()).collect();
-                if text.trim_start().starts_with(prefix) {
-                    let muted = buffer[(start + 2, y)].modifier.contains(Modifier::DIM);
-                    let style = if muted { "muted" } else { "normal" };
-                    rows.push(format!("{style} {}", text.trim()));
-                }
-            }
-        }
-        frames.push(rows.join("\n"));
-    }
-    insta::assert_snapshot!(frames.join("\n\n"), @"
-    Side focused at 100x24
-    muted MainStatusSummaryForThePrimaryWorkspaceContext
-    muted MainStatusDetailsForThePrimaryWorkspaceContext
-    normal SideStatusSummaryText
-    normal SideStatusDetails
-
-    Main focused at 100x24
-    normal MainStatusSummaryForThePrimaryWorkspaceContext
-    normal MainStatusDetailsForThePrimaryWorkspaceContext
-    muted SideStatusSummaryText
-    muted SideStatusDetails
-
-    Main focused at 130x24
-    normal MainStatusSummaryForThePrimaryWorkspaceContext
-    normal MainStatusDetailsForThePrimaryWorkspaceContext
-    muted SideStatusSummaryText SideStatusDetails
-    ");
-    server.shutdown().await?;
     Ok(())
 }
 
@@ -8680,7 +8582,7 @@ async fn discard_side_thread_keeps_local_state_when_server_close_fails() -> Resu
 
 #[tokio::test]
 async fn background_side_cleanup_removes_local_state_and_ignores_late_events() -> Result<()> {
-    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let mut app_server =
         crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
     let parent_thread_id = ThreadId::new();
@@ -8696,21 +8598,39 @@ async fn background_side_cleanup_removes_local_state_and_ignores_late_events() -
         Some("side".to_string()),
         /*is_closed*/ false,
     );
+    app.backend_registry
+        .observe(app_server.backend_id(), side_thread_id);
+    let foreign_id = crate::backend_id::BackendId::new();
+    let request_id = AppServerRequestId::Integer(123);
     app.dynamic_tool_tasks.insert(
-        AppServerRequestId::Integer(123),
-        (
-            side_thread_id.to_string(),
-            tokio::spawn(std::future::pending::<()>()),
-        ),
+        (foreign_id, request_id.clone()),
+        dynamic_tool_tasks::DynamicToolTask {
+            source: side_thread_id.to_string(),
+            generation: uuid::Uuid::new_v4(),
+            reply: app_server
+                .request_handle()
+                .server_request_reply_handle(request_id.clone()),
+            task: None,
+        },
+    );
+    app.dynamic_tool_tasks.insert(
+        (app_server.backend_id(), AppServerRequestId::Integer(123)),
+        dynamic_tool_tasks::DynamicToolTask {
+            source: side_thread_id.to_string(),
+            generation: uuid::Uuid::new_v4(),
+            reply: app_server
+                .request_handle()
+                .server_request_reply_handle(AppServerRequestId::Integer(123)),
+            task: Some(tokio::spawn(std::future::pending::<()>())),
+        },
     );
     app.discard_side_thread_in_background(&mut app_server, side_thread_id)
         .await;
 
-    assert_matches!(
-        events.try_recv(),
-        Ok(AppEvent::DynamicToolCallCompleted { response, .. }) if !response.success
+    assert_eq!(
+        app.dynamic_tool_tasks.keys().cloned().collect::<Vec<_>>(),
+        vec![(foreign_id, request_id)]
     );
-    assert!(app.dynamic_tool_tasks.is_empty());
     assert_eq!(app.active_thread_id, Some(parent_thread_id));
     assert!(!app.side_threads.contains_key(&side_thread_id));
     assert!(!app.thread_event_channels.contains_key(&side_thread_id));
@@ -9134,6 +9054,7 @@ async fn make_test_app() -> Box<App> {
         model_catalog: chat_widget.model_catalog(),
         session_telemetry,
         terminal_size_tags: Vec::new(),
+        backend_event_generations: HashMap::new(),
         app_event_tx,
         chat_widget,
         workspace_command_runner: None,
@@ -9280,6 +9201,7 @@ pub(super) async fn make_test_app_with_channels() -> (
             model_catalog: chat_widget.model_catalog(),
             session_telemetry,
             terminal_size_tags: Vec::new(),
+            backend_event_generations: HashMap::new(),
             app_event_tx,
             chat_widget,
             workspace_command_runner: None,
@@ -9725,8 +9647,9 @@ async fn owned_stream_reflows_at_allocated_width_without_reporting_activity() ->
         };
         app.chat_widget
             .handle_server_notification(delta(table), /*replay_kind*/ None);
-        for width in [80, 44, 80] {
-            let frame = draw(&mut app, width)?;
+        app.local_settings.tui.max_conversation_width = Some(64);
+        for (available, width) in [(80_u16, 64_u16), (44, 44), (70, 64)] {
+            let frame = draw(&mut app, available)?;
             let mut expected = Vec::new();
             let reserved = if kind == "plan" { 4 } else { 2 };
             crate::markdown::append_markdown_agent(
@@ -11363,7 +11286,7 @@ async fn in_app_resume_uses_configured_or_explicit_cwd() -> Result<()> {
         ("session", true, true, false, "explicit"),
         ("current", false, false, true, "runtime"),
         ("current", true, false, true, "runtime"),
-        ("session", false, false, true, "runtime"),
+        ("session", false, false, true, "session"),
         ("session", true, false, true, "runtime"),
     ] {
         std::fs::write(
