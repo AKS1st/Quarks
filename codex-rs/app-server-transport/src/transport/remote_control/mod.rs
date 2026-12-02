@@ -55,6 +55,7 @@ use std::ops::Deref;
 use std::ops::DerefMut;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::sync::OnceLock;
 use tokio::sync::Semaphore;
 use tokio::sync::SemaphorePermit;
 use tokio::sync::mpsc;
@@ -64,6 +65,34 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 use tracing::warn;
+
+static EMBEDDED_HOST: OnceLock<(&'static str, &'static str)> = OnceLock::new();
+
+/// Configure the identity of a host embedding this transport. Set before
+/// starting remote control. Other App Server hosts use their package metadata.
+pub fn set_embedded_remote_control_host(name: &'static str, upstream_version: &'static str) {
+    let _ = EMBEDDED_HOST.set((name, upstream_version));
+}
+
+fn remote_control_host_name() -> String {
+    match EMBEDDED_HOST.get() {
+        Some((name, _)) => (*name).to_owned(),
+        None => gethostname().to_string_lossy().trim().to_owned(),
+    }
+}
+
+fn remote_control_host_version() -> &'static str {
+    match EMBEDDED_HOST.get() {
+        Some((_, version)) if env!("CARGO_PKG_VERSION") == "0.0.0" => version,
+        _ => env!("CARGO_PKG_VERSION"),
+    }
+}
+
+fn can_reuse_host_enrollment(registered_name: &str, host_name: &str) -> bool {
+    // Embedded hosts may be deploying a new registration identity. Refresh
+    // through the normal enrollment API, keeping the existing installation ID.
+    EMBEDDED_HOST.get().is_none() || registered_name == host_name
+}
 
 pub struct RemoteControlStartConfig {
     pub runtime_auth: Option<(RuntimeAuthSlot, RuntimeAuthMode)>,
@@ -638,7 +667,9 @@ impl RemoteControlSession {
                     app_server_client_name,
                 )
                 .await?
-                {
+                .filter(|enrollment| {
+                    can_reuse_host_enrollment(&enrollment.server_name, server_name)
+                }) {
                     enrollment.server_name = server_name.to_string();
                     return Ok((enrollment, false));
                 }

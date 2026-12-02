@@ -58,6 +58,8 @@ Windows 实测已验证 Quarks 向 OpenAI 注册、远程 WebSocket 上线，以
 
 手机的模型菜单由已连接的 App Server 提供。Quarks 源码构建使用与上游 Codex 兼容的模型目录版本；可见模型仍由账号、工作区和服务端决定。Manager 和执行团队采用启动时的 `--model`。
 
+Quarks 主机在手机连接列表中显示为 `Quarks`。源码构建同时使用上游兼容版本登记远程主机。旧版会用机器名登记，升级时会使用原安装身份向 OpenAI 更新登记。
+
 ## Python 原型
 
 Quark 为单个 Git 仓库提供项目收件箱。后台服务管理一个执行位，以 Codex App Server 执行需求。使用 Python 3.10+、Git 和已登录且可用 `gpt-6-luna` 的 Codex。Python 部分只用标准库。

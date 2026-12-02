@@ -1660,7 +1660,10 @@ async fn prepare_remote_control_enrollment(
             &auth.account_id,
             connect_options.app_server_client_name,
         )
-        .await?;
+        .await?
+        .filter(|enrollment| {
+            super::can_reuse_host_enrollment(&enrollment.server_name, connect_options.server_name)
+        });
         if let Some(loaded_enrollment) = loaded_enrollment.as_ref() {
             status_publisher.publish_environment_id(Some(loaded_enrollment.environment_id.clone()));
         }

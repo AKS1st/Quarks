@@ -29,7 +29,7 @@ use crate::project::Store;
 
 pub const DEFAULT_MODEL: &str = "gpt-5.6-luna";
 // Keep source builds on the catalog protocol of the compatible upstream release.
-const MODEL_CATALOG_COMPATIBILITY_VERSION: &str = "0.171.0";
+pub(crate) const UPSTREAM_COMPATIBILITY_VERSION: &str = "0.171.0";
 
 pub(crate) trait Execution {
     async fn thread(&mut self, cwd: &Path, routing: bool) -> Result<String>;
@@ -64,7 +64,7 @@ impl Engine {
         mobile_enabled: bool,
     ) -> Result<Self> {
         codex_models_manager::set_source_build_compatibility_version(
-            MODEL_CATALOG_COMPATIBILITY_VERSION,
+            UPSTREAM_COMPATIBILITY_VERSION,
         );
         ensure!(
             cfg!(windows) || windows_sandbox.is_none(),

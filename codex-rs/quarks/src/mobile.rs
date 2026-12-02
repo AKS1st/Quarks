@@ -18,7 +18,7 @@ use codex_utils_cli::CliConfigOverrides;
 use codex_websocket_auth::WebsocketAuthSettings;
 use serde_json::{Value, json};
 
-use crate::engine::call;
+use crate::engine::{UPSTREAM_COMPATIBILITY_VERSION, call};
 use crate::project::{Input, Store};
 
 pub const INBOX_NAME: &str = "Quarks Inbox";
@@ -39,6 +39,7 @@ pub async fn start(
     loader: LoaderOverrides,
     windows_sandbox: Option<&str>,
 ) -> Result<(AppServerClient, Runtime, PathBuf)> {
+    codex_app_server::set_embedded_remote_control_host("Quarks", UPSTREAM_COMPATIBILITY_VERSION);
     let directory = std::env::temp_dir().join("quarks-mobile");
     let socket = directory.join(format!("{}.sock", std::process::id()));
     let transport = AppServerTransport::UnixSocket {
